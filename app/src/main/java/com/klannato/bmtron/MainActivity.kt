@@ -46,7 +46,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     private var playFieldTop = 0f
     private var playFieldBottom = 0f
 
-    private var gameState = STATE_PLAYING
+    @Volatile private var gameState = STATE_MENU
     private var score1 = 0
     private var score2 = 0
 
@@ -79,8 +79,12 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     private val activeControlPaint = Paint().apply { color = Color.rgb(60, 60, 60) }
     private val labelPaint = Paint().apply { color = Color.CYAN; textSize = 24f; isAntiAlias = true; textAlign = Paint.Align.CENTER }
     private val label2Paint = Paint().apply { color = Color.MAGENTA; textSize = 24f; isAntiAlias = true; textAlign = Paint.Align.CENTER }
-    private val scorePaint = Paint().apply { color = Color.WHITE; textSize = 48f; isAntiAlias = true; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+    private val scorePaint = Paint().apply { color = Color.WHITE; textSize = 48f; isAntiAlias = true; textAlign = Paint.Align.CENTER; isFakeBoldText = true; setShadowLayer(3f, 0f, 0f, Color.BLACK) }
     private val gameOverPaint = Paint().apply { color = Color.WHITE; textSize = 48f; isAntiAlias = true; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+    private val gameOverPromptPaint = Paint().apply { color = Color.GRAY; textSize = 24f; isAntiAlias = true; textAlign = Paint.Align.CENTER; setShadowLayer(3f, 0f, 0f, Color.BLACK) }
+    private val menuTitlePaint = Paint().apply { color = Color.WHITE; isAntiAlias = true; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+    private val menuPromptPaint = Paint().apply { color = Color.WHITE; isAntiAlias = true; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+    private val menuHintPaint = Paint().apply { color = Color.GRAY; isAntiAlias = true; textAlign = Paint.Align.CENTER }
 
     private var p1UpPressed = false
     private var p1DownPressed = false
@@ -94,7 +98,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     companion object {
         const val STATE_PLAYING = 0
         const val STATE_GAME_OVER = 1
+        const val STATE_MENU = 2
         const val SPEED = 3f
+        // Was 0.15f; 25% larger pads.
+        const val CONTROL_ZONE_FRACTION = 0.1875f
     }
 
     init {
@@ -104,11 +111,16 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     override fun surfaceCreated(holder: SurfaceHolder) {
         screenWidth = width
         screenHeight = height
-        controlZoneHeight = (screenHeight * 0.15f).toInt()
+        controlZoneHeight = (screenHeight * CONTROL_ZONE_FRACTION).toInt()
         playFieldTop = controlZoneHeight.toFloat()
         playFieldBottom = screenHeight - controlZoneHeight.toFloat()
 
-        resetGame()
+        updateTextSizes()
+
+        synchronized(lock) {
+            resetPositions()
+            gameState = STATE_MENU
+        }
         running = true
         thread = Thread(this)
         thread?.start()
@@ -117,6 +129,17 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         screenWidth = width
         screenHeight = height
+        controlZoneHeight = (screenHeight * CONTROL_ZONE_FRACTION).toInt()
+        playFieldTop = controlZoneHeight.toFloat()
+        playFieldBottom = screenHeight - controlZoneHeight.toFloat()
+        updateTextSizes()
+    }
+
+    private fun updateTextSizes() {
+        menuTitlePaint.textSize = screenWidth * 0.14f
+        menuPromptPaint.textSize = screenWidth * 0.055f
+        menuHintPaint.textSize = screenWidth * 0.034f
+        gameOverPromptPaint.textSize = screenWidth * 0.033f
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -129,31 +152,40 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         thread = null
     }
 
-    private fun resetGame() {
+    private fun resetPositions() {
+        p1x = screenWidth / 2f
+        p1y = playFieldTop + (playFieldBottom - playFieldTop) * 0.15f
+        p1dx = 0f
+        p1dy = 1f
+        p1Trail.clear()
+        p1Alive = true
+
+        p2x = screenWidth / 2f
+        p2y = playFieldBottom - (playFieldBottom - playFieldTop) * 0.15f
+        p2dx = 0f
+        p2dy = -1f
+        p2Trail.clear()
+        p2Alive = true
+
+        clearControls()
+    }
+
+    private fun clearControls() {
+        p1UpPressed = false
+        p1DownPressed = false
+        p1LeftPressed = false
+        p1RightPressed = false
+        p2UpPressed = false
+        p2DownPressed = false
+        p2LeftPressed = false
+        p2RightPressed = false
+    }
+
+    private fun startMatch() {
         synchronized(lock) {
-            p1x = screenWidth / 2f
-            p1y = playFieldTop + (playFieldBottom - playFieldTop) * 0.15f
-            p1dx = 0f
-            p1dy = 1f
-            p1Trail.clear()
-            p1Alive = true
-
-            p2x = screenWidth / 2f
-            p2y = playFieldBottom - (playFieldBottom - playFieldTop) * 0.15f
-            p2dx = 0f
-            p2dy = -1f
-            p2Trail.clear()
-            p2Alive = true
-
-            p1UpPressed = false
-            p1DownPressed = false
-            p1LeftPressed = false
-            p1RightPressed = false
-            p2UpPressed = false
-            p2DownPressed = false
-            p2LeftPressed = false
-            p2RightPressed = false
-
+            score1 = 0
+            score2 = 0
+            resetPositions()
             gameState = STATE_PLAYING
         }
     }
@@ -287,79 +319,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         try {
             canvas = holder.lockCanvas() ?: return
             synchronized(lock) {
-                canvas.drawPaint(bgPaint)
-
-                // Draw triangular buttons filling each control zone
-                val cx = screenWidth / 2f
-                val cyTop = controlZoneHeight / 2f
-                val cyBot = screenHeight - controlZoneHeight / 2f
-
-                // Top zone: 4 triangles meeting at center
-                drawTriangle(canvas, 0f, 0f, cx, cyTop, screenWidth.toFloat(), 0f, p1UpPressed, "▲", cx, controlZoneHeight * 0.25f)
-                drawTriangle(canvas, 0f, 0f, 0f, controlZoneHeight.toFloat(), cx, cyTop, p1LeftPressed, "◄", screenWidth * 0.12f, cyTop)
-                drawTriangle(canvas, screenWidth.toFloat(), 0f, cx, cyTop, screenWidth.toFloat(), controlZoneHeight.toFloat(), p1RightPressed, "►", screenWidth * 0.88f, cyTop)
-                drawTriangle(canvas, 0f, controlZoneHeight.toFloat(), cx, cyTop, screenWidth.toFloat(), controlZoneHeight.toFloat(), p1DownPressed, "▼", cx, controlZoneHeight * 0.75f)
-
-                // Bottom zone
-                drawTriangle(canvas, 0f, playFieldBottom, cx, cyBot, screenWidth.toFloat(), playFieldBottom, p2UpPressed, "▲", cx, playFieldBottom + controlZoneHeight * 0.25f)
-                drawTriangle(canvas, 0f, playFieldBottom, 0f, screenHeight.toFloat(), cx, cyBot, p2LeftPressed, "◄", screenWidth * 0.12f, cyBot)
-                drawTriangle(canvas, screenWidth.toFloat(), playFieldBottom, cx, cyBot, screenWidth.toFloat(), screenHeight.toFloat(), p2RightPressed, "►", screenWidth * 0.88f, cyBot)
-                drawTriangle(canvas, 0f, screenHeight.toFloat(), cx, cyBot, screenWidth.toFloat(), screenHeight.toFloat(), p2DownPressed, "▼", cx, playFieldBottom + controlZoneHeight * 0.75f)
-
-                // Borders between triangles
-                canvas.drawLine(0f, 0f, cx, cyTop, controlBorderPaint)
-                canvas.drawLine(screenWidth.toFloat(), 0f, cx, cyTop, controlBorderPaint)
-                canvas.drawLine(0f, controlZoneHeight.toFloat(), cx, cyTop, controlBorderPaint)
-                canvas.drawLine(screenWidth.toFloat(), controlZoneHeight.toFloat(), cx, cyTop, controlBorderPaint)
-
-                canvas.drawLine(0f, playFieldBottom, cx, cyBot, controlBorderPaint)
-                canvas.drawLine(screenWidth.toFloat(), playFieldBottom, cx, cyBot, controlBorderPaint)
-                canvas.drawLine(0f, screenHeight.toFloat(), cx, cyBot, controlBorderPaint)
-                canvas.drawLine(screenWidth.toFloat(), screenHeight.toFloat(), cx, cyBot, controlBorderPaint)
-
-                // Score boards - top facing P1 (normal), bottom facing P2 (rotated 180)
-                canvas.drawText("P1: $score1", screenWidth / 2f, controlZoneHeight * 0.55f, scorePaint)
-
-                canvas.save()
-                canvas.rotate(180f, screenWidth / 2f, screenHeight - controlZoneHeight * 0.55f)
-                canvas.drawText("P2: $score2", screenWidth / 2f, screenHeight - controlZoneHeight * 0.55f, scorePaint)
-                canvas.restore()
-
-                canvas.drawText("P1", screenWidth / 2f, controlZoneHeight * 0.2f, labelPaint)
-                canvas.drawText("P2", screenWidth / 2f, screenHeight - controlZoneHeight * 0.2f, label2Paint)
-
-                // Play field
-                canvas.drawRect(0f, playFieldTop, screenWidth.toFloat(), playFieldBottom, bgPaint)
-
-                // Draw trails
-                val p1TrailSize = p1Trail.size
-                for (i in 1 until p1TrailSize) {
-                    val (x1, y1) = p1Trail[i - 1]
-                    val (x2, y2) = p1Trail[i]
-                    canvas.drawLine(x1, y1, x2, y2, p1Paint.apply { strokeWidth = trailWidth })
-                }
-
-                val p2TrailSize = p2Trail.size
-                for (i in 1 until p2TrailSize) {
-                    val (x1, y1) = p2Trail[i - 1]
-                    val (x2, y2) = p2Trail[i]
-                    canvas.drawLine(x1, y1, x2, y2, p2Paint.apply { strokeWidth = trailWidth })
-                }
-
-                if (p1Alive) canvas.drawCircle(p1x, p1y, playerRadius, p1Paint)
-                if (p2Alive) canvas.drawCircle(p2x, p2y, playerRadius, p2Paint)
-
-                if (gameState == STATE_GAME_OVER) {
-                    // Game over text on right side (rotated 90)
-                    canvas.save()
-                    canvas.rotate(90f, screenWidth * 0.85f, (playFieldTop + playFieldBottom) / 2f)
-                    canvas.drawText("GAME OVER", screenWidth * 0.85f, (playFieldTop + playFieldBottom) / 2f, gameOverPaint)
-                    canvas.restore()
-                    val restartPaint = Paint().apply { color = Color.GRAY; textSize = 24f; isAntiAlias = true; textAlign = Paint.Align.CENTER }
-                    canvas.save()
-                    canvas.rotate(90f, screenWidth * 0.85f, (playFieldTop + playFieldBottom) / 2f + 60f)
-                    canvas.drawText("Tap to restart", screenWidth * 0.85f, (playFieldTop + playFieldBottom) / 2f + 60f, restartPaint)
-                    canvas.restore()
+                if (gameState == STATE_MENU) {
+                    drawMenu(canvas)
+                } else {
+                    drawGame(canvas)
                 }
             }
             holder.unlockCanvasAndPost(canvas)
@@ -368,6 +331,91 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             canvas?.let {
                 try { holder.unlockCanvasAndPost(it) } catch (e2: Exception) { }
             }
+        }
+    }
+
+    private fun drawMenu(canvas: Canvas) {
+        canvas.drawPaint(bgPaint)
+        val cx = screenWidth / 2f
+        canvas.drawText("BMTron", cx, screenHeight * 0.40f, menuTitlePaint)
+        canvas.drawText("TAP TO START", cx, screenHeight * 0.55f, menuPromptPaint)
+        canvas.drawText("Tap the arrows on your side to steer.", cx, screenHeight * 0.61f, menuHintPaint)
+    }
+
+    private fun drawGame(canvas: Canvas) {
+        canvas.drawPaint(bgPaint)
+
+        // Draw triangular buttons filling each control zone
+        val cx = screenWidth / 2f
+        val cyTop = controlZoneHeight / 2f
+        val cyBot = screenHeight - controlZoneHeight / 2f
+
+        // Top zone: 4 triangles meeting at center
+        drawTriangle(canvas, 0f, 0f, cx, cyTop, screenWidth.toFloat(), 0f, p1UpPressed, "▲", cx, controlZoneHeight * 0.25f)
+        drawTriangle(canvas, 0f, 0f, 0f, controlZoneHeight.toFloat(), cx, cyTop, p1LeftPressed, "◄", screenWidth * 0.12f, cyTop)
+        drawTriangle(canvas, screenWidth.toFloat(), 0f, cx, cyTop, screenWidth.toFloat(), controlZoneHeight.toFloat(), p1RightPressed, "►", screenWidth * 0.88f, cyTop)
+        drawTriangle(canvas, 0f, controlZoneHeight.toFloat(), cx, cyTop, screenWidth.toFloat(), controlZoneHeight.toFloat(), p1DownPressed, "▼", cx, controlZoneHeight * 0.75f)
+
+        // Bottom zone
+        drawTriangle(canvas, 0f, playFieldBottom, cx, cyBot, screenWidth.toFloat(), playFieldBottom, p2UpPressed, "▲", cx, playFieldBottom + controlZoneHeight * 0.25f)
+        drawTriangle(canvas, 0f, playFieldBottom, 0f, screenHeight.toFloat(), cx, cyBot, p2LeftPressed, "◄", screenWidth * 0.12f, cyBot)
+        drawTriangle(canvas, screenWidth.toFloat(), playFieldBottom, cx, cyBot, screenWidth.toFloat(), screenHeight.toFloat(), p2RightPressed, "►", screenWidth * 0.88f, cyBot)
+        drawTriangle(canvas, 0f, screenHeight.toFloat(), cx, cyBot, screenWidth.toFloat(), screenHeight.toFloat(), p2DownPressed, "▼", cx, playFieldBottom + controlZoneHeight * 0.75f)
+
+        // Borders between triangles
+        canvas.drawLine(0f, 0f, cx, cyTop, controlBorderPaint)
+        canvas.drawLine(screenWidth.toFloat(), 0f, cx, cyTop, controlBorderPaint)
+        canvas.drawLine(0f, controlZoneHeight.toFloat(), cx, cyTop, controlBorderPaint)
+        canvas.drawLine(screenWidth.toFloat(), controlZoneHeight.toFloat(), cx, cyTop, controlBorderPaint)
+
+        canvas.drawLine(0f, playFieldBottom, cx, cyBot, controlBorderPaint)
+        canvas.drawLine(screenWidth.toFloat(), playFieldBottom, cx, cyBot, controlBorderPaint)
+        canvas.drawLine(0f, screenHeight.toFloat(), cx, cyBot, controlBorderPaint)
+        canvas.drawLine(screenWidth.toFloat(), screenHeight.toFloat(), cx, cyBot, controlBorderPaint)
+
+        // Player labels stay on the pads
+        canvas.drawText("P1", cx, controlZoneHeight * 0.2f, labelPaint)
+        canvas.drawText("P2", cx, screenHeight - controlZoneHeight * 0.2f, label2Paint)
+
+        // Play field
+        canvas.drawRect(0f, playFieldTop, screenWidth.toFloat(), playFieldBottom, bgPaint)
+
+        // Draw trails
+        val p1TrailSize = p1Trail.size
+        for (i in 1 until p1TrailSize) {
+            val (x1, y1) = p1Trail[i - 1]
+            val (x2, y2) = p1Trail[i]
+            canvas.drawLine(x1, y1, x2, y2, p1Paint.apply { strokeWidth = trailWidth })
+        }
+
+        val p2TrailSize = p2Trail.size
+        for (i in 1 until p2TrailSize) {
+            val (x1, y1) = p2Trail[i - 1]
+            val (x2, y2) = p2Trail[i]
+            canvas.drawLine(x1, y1, x2, y2, p2Paint.apply { strokeWidth = trailWidth })
+        }
+
+        if (p1Alive) canvas.drawCircle(p1x, p1y, playerRadius, p1Paint)
+        if (p2Alive) canvas.drawCircle(p2x, p2y, playerRadius, p2Paint)
+
+        // Scores sit on the play field, just inside each player's edge.
+        val ascent = -scorePaint.fontMetrics.ascent
+        val scoreInset = 10f
+        canvas.drawText("P1: $score1", cx, playFieldTop + scoreInset + ascent, scorePaint)
+        val p2Baseline = playFieldBottom - scoreInset - ascent
+        canvas.save()
+        canvas.rotate(180f, cx, p2Baseline)
+        canvas.drawText("P2: $score2", cx, p2Baseline, scorePaint)
+        canvas.restore()
+
+        if (gameState == STATE_GAME_OVER) {
+            // Game over text on right side (rotated 90)
+            val centerY = (playFieldTop + playFieldBottom) / 2f
+            canvas.save()
+            canvas.rotate(90f, screenWidth * 0.85f, centerY)
+            canvas.drawText("GAME OVER", screenWidth * 0.85f, centerY, gameOverPaint)
+            canvas.restore()
+            canvas.drawText("Tap to continue", screenWidth * 0.15f, centerY, gameOverPromptPaint)
         }
     }
 
@@ -394,57 +442,65 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     override fun onTouchEvent(event: MotionEvent): Boolean {
         try {
             when (event.action) {
-                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                    if (gameState == STATE_GAME_OVER) {
-                        resetGame()
-                        return true
+                MotionEvent.ACTION_DOWN -> {
+                    when (gameState) {
+                        STATE_MENU -> {
+                            startMatch()
+                            return true
+                        }
+                        STATE_GAME_OVER -> {
+                            synchronized(lock) {
+                                clearControls()
+                                gameState = STATE_MENU
+                            }
+                            return true
+                        }
                     }
-                    val x = event.x
-                    val y = event.y
-
-                    if (y <= controlZoneHeight) {
-                        val cx = screenWidth / 2f
-                        val cy = controlZoneHeight / 2f
-                        p1UpPressed = pointInTriangle(x, y, 0f, 0f, cx, cy, screenWidth.toFloat(), 0f)
-                        p1LeftPressed = pointInTriangle(x, y, 0f, 0f, 0f, controlZoneHeight.toFloat(), cx, cy)
-                        p1RightPressed = pointInTriangle(x, y, screenWidth.toFloat(), 0f, cx, cy, screenWidth.toFloat(), controlZoneHeight.toFloat())
-                        p1DownPressed = pointInTriangle(x, y, 0f, controlZoneHeight.toFloat(), cx, cy, screenWidth.toFloat(), controlZoneHeight.toFloat())
-                    } else {
-                        p1UpPressed = false
-                        p1DownPressed = false
-                        p1LeftPressed = false
-                        p1RightPressed = false
-                    }
-
-                    if (y >= playFieldBottom) {
-                        val cx = screenWidth / 2f
-                        val cy = screenHeight - controlZoneHeight / 2f
-                        p2UpPressed = pointInTriangle(x, y, 0f, playFieldBottom, cx, cy, screenWidth.toFloat(), playFieldBottom)
-                        p2LeftPressed = pointInTriangle(x, y, 0f, playFieldBottom, 0f, screenHeight.toFloat(), cx, cy)
-                        p2RightPressed = pointInTriangle(x, y, screenWidth.toFloat(), playFieldBottom, cx, cy, screenWidth.toFloat(), screenHeight.toFloat())
-                        p2DownPressed = pointInTriangle(x, y, 0f, screenHeight.toFloat(), cx, cy, screenWidth.toFloat(), screenHeight.toFloat())
-                    } else {
-                        p2UpPressed = false
-                        p2DownPressed = false
-                        p2LeftPressed = false
-                        p2RightPressed = false
+                    handleControls(event.x, event.y)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (gameState == STATE_PLAYING) {
+                        handleControls(event.x, event.y)
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    p1UpPressed = false
-                    p1DownPressed = false
-                    p1LeftPressed = false
-                    p1RightPressed = false
-                    p2UpPressed = false
-                    p2DownPressed = false
-                    p2LeftPressed = false
-                    p2RightPressed = false
+                    clearControls()
                 }
             }
         } catch (e: Exception) {
             // Prevent crash
         }
         return true
+    }
+
+    private fun handleControls(x: Float, y: Float) {
+        if (y <= controlZoneHeight) {
+            val cx = screenWidth / 2f
+            val cy = controlZoneHeight / 2f
+            p1UpPressed = pointInTriangle(x, y, 0f, 0f, cx, cy, screenWidth.toFloat(), 0f)
+            p1LeftPressed = pointInTriangle(x, y, 0f, 0f, 0f, controlZoneHeight.toFloat(), cx, cy)
+            p1RightPressed = pointInTriangle(x, y, screenWidth.toFloat(), 0f, cx, cy, screenWidth.toFloat(), controlZoneHeight.toFloat())
+            p1DownPressed = pointInTriangle(x, y, 0f, controlZoneHeight.toFloat(), cx, cy, screenWidth.toFloat(), controlZoneHeight.toFloat())
+        } else {
+            p1UpPressed = false
+            p1DownPressed = false
+            p1LeftPressed = false
+            p1RightPressed = false
+        }
+
+        if (y >= playFieldBottom) {
+            val cx = screenWidth / 2f
+            val cy = screenHeight - controlZoneHeight / 2f
+            p2UpPressed = pointInTriangle(x, y, 0f, playFieldBottom, cx, cy, screenWidth.toFloat(), playFieldBottom)
+            p2LeftPressed = pointInTriangle(x, y, 0f, playFieldBottom, 0f, screenHeight.toFloat(), cx, cy)
+            p2RightPressed = pointInTriangle(x, y, screenWidth.toFloat(), playFieldBottom, cx, cy, screenWidth.toFloat(), screenHeight.toFloat())
+            p2DownPressed = pointInTriangle(x, y, 0f, screenHeight.toFloat(), cx, cy, screenWidth.toFloat(), screenHeight.toFloat())
+        } else {
+            p2UpPressed = false
+            p2DownPressed = false
+            p2LeftPressed = false
+            p2RightPressed = false
+        }
     }
 
     fun pause() {
